@@ -1,0 +1,32 @@
+# فيديوهات وصور ومخرجات رندر: لا تُخزَّن في المستودع (تُنتج بأمر واحد)
+*.mp4
+*.mov
+*.avi
+*.mkv
+*.webm
+*.wav
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.webp
+*.glb
+*.gltf
+*.bin
+*.npz
+# كاش ومكتبات وبيئات
+__pycache__/
+*.pyc
+.venv/
+venv/
+node_modules/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+out/
+tmp/
+# ملفات نظام
+.sudo_as_admin_successful
+.DS_Store
