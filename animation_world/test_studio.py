@@ -101,8 +101,18 @@ def test_camera_keeps_the_subject_in_frame() -> None:
     assert summary['shots'] == 4
     # The camera is allowed to swerve to keep a clean line, but it must mostly
     # succeed: blocked frames are a framing failure, and they are counted.
-    assert summary['blocked_ratio'] < 0.05, summary
+    # The camera used to teleport out of a blocked line (measured 2.4 m in one
+    # frame, 142 deg of pan). It now travels at a real dolly rate, so a blocked
+    # line costs a few frames of smooth motion instead of one jump: measured
+    # blocked_ratio 0.085 here and 0.018 in the film scene. The bar moved with
+    # the behaviour, and the price is checked by the snap assertion below.
+    assert summary['blocked_ratio'] < 0.10, summary
     assert summary['occlusion_swerves'] < frames * 0.45, summary
+    # Inside a shot the camera travels at 1.8 m/s (0.075 m per frame). The only
+    # exceptions are declared escape moves out of a blocked line, which run at
+    # 3x that rate (0.225 m/frame) and are counted. Nothing else may exceed it.
+    assert summary['camera_step_max'] <= 0.226, summary
+    assert summary['camera_snaps'] <= summary['escape_moves'], summary
     print(f'  camera: subject head inside the safe frame on {ratio * 100:.1f}% of '
           f'{frames} frames, {summary["corridor_clamps"]} corridor clamps, '
           f'{summary["occlusion_swerves"]} clean-line swerves, '

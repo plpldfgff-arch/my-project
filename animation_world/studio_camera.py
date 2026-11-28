@@ -104,7 +104,8 @@ class StudioCamera:
     """Subject-aware camera with composed framing and cinematic moves."""
 
     def __init__(self, width: int = 1280, height: int = 720, damping: float = 3.2,
-                 safety: float = 0.13):
+                 safety: float = 0.13, max_speed: float = 1.8,
+                 max_pan_deg: float = 45.0):
         if width <= 0 or height <= 0:
             raise ValueError('frame size must be positive')
         self.width, self.height = int(width), int(height)
@@ -115,6 +116,11 @@ class StudioCamera:
         self.fov = 42.0
         self.subject_name: str | None = None
         self.last_move_step = 0.0
+        # A camera that can jump 4.2 m in one frame is not a camera, it is a
+        # teleport: the dolly/push moves were being applied faster than any
+        # real rig. Hard cuts (transition == 0) are exempt by design.
+        self.max_speed = float(max_speed)
+        self.max_pan_deg = float(max_pan_deg)
         self.orbit_phase = 0.0
 
     # -- shot management -------------------------------------------------
@@ -193,6 +199,7 @@ class StudioCamera:
             alpha = 1.0 - exp(-self.damping * dt)
             pose = CameraPose(_mix(self.pose.position, desired.position, alpha),
                               _mix(self.pose.look_at, desired.look_at, alpha))
+            pose = self._limit(self.pose, pose, dt)
             step = float(np.linalg.norm(np.subtract(pose.position, self.pose.position)))
             self.last_move_step = step
             self.pose = pose
@@ -217,13 +224,53 @@ class StudioCamera:
                                    self.shot.spec.subject)
                 current = self.shot.spec
                 self.shot.spec = blended
-                target = self._desired(subject, time, progress)
+                # The *desired* pose is what cross-fades between the two shots;
+                # the damped chase below turns that into camera motion. Mixing
+                # the pose itself as well moved the camera 50% of the way to the
+                # new framing in a single frame (measured: 4.2 m per frame).
+                self._desired(subject, time, progress)
                 self.shot.spec = current
-                self.pose = CameraPose(_mix(self.pose.position, target.position, blend * 0.5),
-                                       _mix(self.pose.look_at, target.look_at, blend * 0.5))
             else:
                 self.shot.previous = None
         return self.pose
+
+    def _limit(self, previous: CameraPose, pose: CameraPose, dt: float,
+               speed: float | None = None) -> CameraPose:
+        """Keep the physical camera inside dolly and pan rates a crew could do."""
+        if dt <= 0.0:
+            return pose
+        rate = self.max_speed if speed is None else float(speed)
+        limit = rate * dt
+        offset = np.subtract(pose.position, previous.position)
+        distance = float(np.linalg.norm(offset))
+        if distance > limit:
+            position = np.asarray(previous.position, dtype=float) + offset * (limit / distance)
+        else:
+            position = np.asarray(pose.position, dtype=float)
+        # Pan limit: rotate the look vector toward the wanted one by at most
+        # max_pan_deg per second, so a swerve becomes a pan instead of a snap.
+        old = np.subtract(previous.look_at, previous.position)
+        new = np.subtract(pose.look_at, position)
+        old_norm = float(np.linalg.norm(old))
+        new_norm = float(np.linalg.norm(new))
+        if old_norm > 1e-9 and new_norm > 1e-9:
+            cos_angle = float(np.clip(np.dot(old, new) / (old_norm * new_norm), -1.0, 1.0))
+            angle = float(np.arccos(cos_angle))
+            allowed = np.radians(self.max_pan_deg) * (rate / max(1e-6, self.max_speed)) * dt
+            if angle > allowed and angle > 1e-9:
+                axis = np.cross(old, new)
+                axis_norm = float(np.linalg.norm(axis))
+                if axis_norm > 1e-9:
+                    axis /= axis_norm
+                    k = np.array([[0.0, -axis[2], axis[1]],
+                                  [axis[2], 0.0, -axis[0]],
+                                  [-axis[1], axis[0], 0.0]])
+                    rotation = np.eye(3) + np.sin(allowed) * k + (1.0 - np.cos(allowed)) * (k @ k)
+                    new = rotation @ old
+                    new_norm = float(np.linalg.norm(new))
+            new = new * (old_norm / max(1e-9, new_norm))
+        look = (position[0] + new[0], position[1] + new[1], position[2] + new[2])
+        return CameraPose(tuple(float(v) for v in position), look)
 
     # -- diagnostics -----------------------------------------------------
     def framing(self, pose: CameraPose, head: V3, feet: V3) -> dict:

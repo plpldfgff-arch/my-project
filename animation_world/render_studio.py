@@ -93,25 +93,35 @@ def build_scene(asset: GLB, width: int, height: int) -> StudioScene:
             prop_events=[PropEvent(4.15, 6.15, counter, side='left', height_m=0.19)],
             role='lead'),
         ActorSpec(
-            'friend', [(1.2, -1.75, 0), (4.6, -1.55, 0), (9.4, -1.35, 0), (14.0, -1.15, 0)],
+            # The partner walks a lane further from the lens: at 1.15-1.75 m he
+            # crossed the camera-to-hero line and blocked the shot for 0.9 s
+            # (measured blocked_ratio 0.094, the cap below is 0.05).
+            'friend', [(1.2, -2.35, 0), (4.6, -2.15, 0), (9.4, -1.95, 0), (14.0, -1.80, 0)],
             speed_mps=0.93,
             look_events=[LookEvent(0.8, 4.6, (4.6, 0.3, 1.55)),
                          LookEvent(4.6, 8.2, (3.9, 0.6, 1.3))],
             role='partner'),
     ]
     beats = [
+        # Hard cuts, deliberately: the soft 1.2 s "transitions" were blending two
+        # framings and the camera chased the blend, which is where the measured
+        # 3.7 m-per-frame camera snaps came from. Cutting is what a film does.
         Beat('establish', 'hero', 2.2, size='wide', move='truck', angle_deg=16,
              transition=0.0, note='both walkers, the counter coming up on the left'),
         Beat('follow', 'hero', 2.4, size='full', move='push_in', angle_deg=26,
-             transition=1.2, note='settle on the lead as he slows'),
-        Beat('contact', 'hero', 2.6, size='medium', move='truck', angle_deg=-110,
-             height=1.78, target_height=1.02, transition=1.2, cross_axis=True,
-             note='high three-quarter angle on the hand arriving on the plinth'),
-        Beat('partner', 'friend', 2.2, size='medium', move='orbit', angle_deg=-26,
-             target_height=1.22, cross_axis=True, transition=1.1,
+             transition=0.0, note='settle on the lead as he slows'),
+        # 2.1 m from the plinth: the hand has to be big enough to read as a
+        # hand touching a surface, which the default "medium" distance (4.1 m)
+        # did not manage — the contact was 40 pixels tall.
+        Beat('contact', 'hero', 2.6, size='medium', move='truck', angle_deg=200,
+             height=1.60, target_height=1.10, transition=0.0, cross_axis=True,
+             distance=3.0,
+             note='three-quarter on the plinth: the hand, the stone and the partner behind'),
+        Beat('partner', 'friend', 2.2, size='medium', move='orbit', angle_deg=18,
+             target_height=1.22, cross_axis=True, transition=0.0,
              note='the partner watching'),
-        Beat('close', 'hero', 2.4, size='close', move='handheld', angle_deg=20,
-             target_height=1.44, transition=1.1, note='close on his face'),
+        Beat('close', 'hero', 2.4, size='close', move='handheld', angle_deg=175,
+             target_height=1.44, transition=0.0, note='close on his face'),
     ]
     return StudioScene(asset, specs, beats, width=width, height=height, props=[counter])
 

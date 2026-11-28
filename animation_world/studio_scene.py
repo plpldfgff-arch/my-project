@@ -218,8 +218,10 @@ class StudioScene:
                                tuple(subject.head), tuple(subject.forward),
                                tuple(subject.human.body.root.velocity))
         # Framing first, then a check that nothing blocks the lens.
+        previous_pose = self.camera.pose
         pose = self.camera.update(time, dt, sample)
         pose, clamped = self._keep_in_corridor(pose)
+        trial_pose = None
         if clamped:
             self._telemetry['corridor_clamps'] = self._telemetry.get('corridor_clamps', 0) + 1
         if not self._clear_line(pose.position, subject.head) \
@@ -236,8 +238,33 @@ class StudioScene:
                 if self._clear_line(trial.position, subject.head) \
                         and not self._foreground_blocked(trial.position, subject.head):
                     pose = trial
+                    trial_pose = trial
                     self._telemetry['occlusion_swerves'] += 1
                     break
+        # The occlusion swerve and the corridor clamp both used to *teleport* the
+        # camera (measured: 2.4 m in one frame, 142 deg of pan, inside a shot).
+        # They propose a position; the limiter decides how fast the camera may
+        # travel to it, so an obstacle becomes a pan instead of a jump.
+        if previous_pose is not None:
+            pose = self.camera._limit(previous_pose, pose, dt)
+            # If the limit itself is what leaves the subject behind an obstacle,
+            # this frame is allowed an escape rate (a camera operator whipping
+            # round a pillar). A blocked subject reads worse than a fast move,
+            # and the count of both is in the summary.
+            if trial_pose is not None and (not self._clear_line(pose.position, subject.head)
+                                           or self._foreground_blocked(pose.position,
+                                                                       subject.head)):
+                pose = self.camera._limit(previous_pose, trial_pose, dt,
+                                          speed=self.camera.max_speed * 3.0)
+                self._telemetry['escape_moves'] = self._telemetry.get('escape_moves', 0) + 1
+            self.camera.pose = pose
+        if previous_pose is not None:
+            travelled = float(np.linalg.norm(np.subtract(pose.position,
+                                                         previous_pose.position)))
+            self._telemetry['camera_step_max'] = max(
+                self._telemetry.get('camera_step_max', 0.0), travelled)
+            if travelled > 0.080:
+                self._telemetry['camera_snaps'] = self._telemetry.get('camera_snaps', 0) + 1
         blocked = (not self._clear_line(pose.position, subject.head)) or \
             self._foreground_blocked(pose.position, subject.head)
         self._telemetry['blocked_frames'] = self._telemetry.get('blocked_frames', 0) + (1 if blocked else 0)
@@ -285,4 +312,7 @@ class StudioScene:
                 'occlusion_swerves': self._telemetry['occlusion_swerves'],
                 'blocked_frames': self._telemetry.get('blocked_frames', 0),
                 'blocked_ratio': self._telemetry.get('blocked_frames', 0) / max(1, len(keep)),
-                'corridor_clamps': self._telemetry.get('corridor_clamps', 0)}
+                'corridor_clamps': self._telemetry.get('corridor_clamps', 0),
+                'escape_moves': self._telemetry.get('escape_moves', 0),
+                'camera_step_max': self._telemetry.get('camera_step_max', 0.0),
+                'camera_snaps': self._telemetry.get('camera_snaps', 0)}

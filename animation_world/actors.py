@@ -18,6 +18,11 @@ import numpy as np
 
 from أساس_التحريك_الواقعي import V3
 
+
+def _smoothstep(u: float) -> float:
+    u = min(1.0, max(0.0, u))
+    return u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+
 from .advanced_rig import RigOptions, RollingHumanRig
 from .contact_calibration import build_calibrated_rig
 from .gltf_asset import GLB
@@ -194,46 +199,109 @@ class Actor:
             stride_m=spec.stride_m, stance=spec.stance, options=options,
             speed_profile=self.root.speed_profile)
         self.ground_z = ground_z
+        self._anchor_cache: dict[int, tuple] = {}
 
     # -- decisions -------------------------------------------------------
-    def look_target(self, time: float) -> V3 | None:
-        best = None
-        best_weight = 0.0
+    def look_target(self, time: float, origin: V3 | None = None,
+                    forward: V3 | None = None) -> V3 | None:
+        """Blend every active look event instead of picking a winner.
+
+        Winner-take-all made the gaze jump: when two events overlap with
+        different targets the winner flips between frames and the head turns
+        tens of degrees in one frame (measured: 55 deg, i.e. 1300 deg/s). The
+        weighted direction sum is continuous in time, so the head accelerates
+        through the change instead of teleporting.
+        """
+        directions = np.zeros(3)
+        total = 0.0
         for event in self.spec.look_events:
             if event.start <= time <= event.end:
-                fade = min(1.0, (time - event.start) / 0.4, (event.end - time) / 0.4)
+                fade = min(1.0, (time - event.start) / 0.6, (event.end - time) / 0.6)
                 weight = event.weight * max(0.0, fade)
-                if weight > best_weight:
-                    best, best_weight = event.target, weight
-        return best
+                if weight <= 0.0:
+                    continue
+                direction = np.asarray(event.target, dtype=float)
+                if origin is not None:
+                    direction = direction - np.asarray(origin, dtype=float)
+                norm = float(np.linalg.norm(direction))
+                if norm < 1e-9:
+                    continue
+                directions += weight * direction / norm
+                total += weight
+        if total <= 0.0:
+            return None
+        # The fade has to shape the *angle*, not only the choice of event: a
+        # target that switches on at full strength turns the head 55 deg in one
+        # frame (measured). So the blend starts from where the actor already
+        # looks and eases toward the target as the event fades in.
+        total = min(1.0, total)
+        ahead = np.asarray(forward, dtype=float) if forward is not None else np.array([1.0, 0.0, 0.0])
+        norm = max(1e-9, float(np.linalg.norm(ahead)))
+        direction = (1.0 - total) * ahead / norm + directions
+        norm = float(np.linalg.norm(direction))
+        if norm < 1e-9:
+            return None
+        direction /= norm
+        base = np.asarray(origin, dtype=float) if origin is not None else np.zeros(3)
+        point = base + direction * 3.0
+        return (float(point[0]), float(point[1]), float(point[2]))
 
     def hand_targets(self, time: float) -> dict:
+        """Reach targets, faded in from the hand's own current position.
+
+        The first version started every reach at 35% of the way to the surface,
+        so the wrist teleported up to half a metre in one frame (measured hand
+        speed 8.8 m/s where a reach peaks near 1.5 m/s). Starting the blend at
+        the current hand position removes the snap by construction.
+        """
         targets = {}
+        active = [event for event in self.spec.prop_events
+                  if event.start <= time <= event.end]
+        active += [event for event in self.spec.hand_events
+                   if event.start <= time <= event.end]
+        if not active:
+            return targets
+        joints = self.rig.evaluate(max(0.0, time)).joints
         for event in self.spec.prop_events:
             if not (event.start <= time <= event.end):
                 continue
-            fade = min(1.0, (time - event.start) / 0.6, (event.end - time) / 0.6)
+            fade = _smoothstep(min(1.0, (time - event.start) / 0.6,
+                                   (event.end - time) / 0.6))
             if fade <= 0:
                 continue
-            shoulder = np.asarray(self.rig.evaluate(max(0.0, time)).joints[
-                event.side.capitalize() + 'Arm'])
-            surface = event.prop.near_point(tuple(shoulder), margin=event.margin)
+            side = event.side.capitalize()
+            surface = self._prop_anchor(event)
             level = surface[2] + event.height_m
-            blend = 0.35 + 0.65 * fade
-            rest = np.asarray(self.rig.evaluate(max(0.0, time)).joints[
-                event.side.capitalize() + 'Hand'])
+            rest = np.asarray(joints[side + 'Hand'])
             targets[event.side] = tuple(rest + (np.array((surface[0], surface[1], level)) - rest)
-                                        * blend)
+                                        * fade)
         for event in self.spec.hand_events:
             if event.start <= time <= event.end:
-                fade = min(1.0, (time - event.start) / 0.5, (event.end - time) / 0.5)
+                fade = _smoothstep(min(1.0, (time - event.start) / 0.5,
+                                       (event.end - time) / 0.5))
                 if fade <= 0:
                     continue
-                shoulder = np.asarray(self.rig.evaluate(max(0.0, time)).joints[
-                    event.side.capitalize() + 'Arm'])
-                targets[event.side] = tuple(shoulder + np.asarray(event.target_offset)
-                                            * (0.35 + 0.65 * fade))
+                side = event.side.capitalize()
+                shoulder = np.asarray(joints[side + 'Arm'])
+                targets[event.side] = tuple(shoulder + np.asarray(event.target_offset) * fade)
         return targets
+
+    def _prop_anchor(self, event) -> tuple:
+        """Where on the prop this event touches, fixed for the whole event.
+
+        Asking the prop for the point *nearest the current shoulder* makes the
+        answer hop from one edge to another as the shoulder moves, and the wrist
+        then chases it at 8.8 m/s (measured). The anchor is taken once, from the
+        body position at the event's start, so the target is a smooth function
+        of time alone.
+        """
+        key = id(event)
+        if key not in self._anchor_cache:
+            body = self.rig.rolling_walk.pose(max(0.0, event.start)) \
+                if hasattr(self.rig, 'rolling_walk') else self.rig.walk.pose(max(0.0, event.start))
+            point = event.prop.near_point(tuple(body.root.position), margin=event.margin)
+            self._anchor_cache[key] = (float(point[0]), float(point[1]), float(point[2]))
+        return self._anchor_cache[key]
 
     def finger_curl(self, time: float) -> dict:
         curls = {}
@@ -248,7 +316,12 @@ class Actor:
         return curls
 
     def evaluate(self, time: float) -> ActorFrame:
-        look = self.look_target(time)
+        # The look direction needs the body's position and heading, which the
+        # gait already knows: taking them from a *cheap* pose avoids a second
+        # full rig evaluation (85 ms) just to aim the head.
+        body = self.rig.rolling_walk.pose(time) if hasattr(self.rig, 'rolling_walk') \
+            else self.rig.walk.pose(time)
+        look = self.look_target(time, origin=body.root.position, forward=body.root.forward)
         hands = self.hand_targets(time)
         curls = self.finger_curl(time)
         human = self.rig.evaluate(time, look_at=look, hand_targets=hands, finger_curl=curls)

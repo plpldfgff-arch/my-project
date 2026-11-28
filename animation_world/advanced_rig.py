@@ -45,10 +45,43 @@ class RigOptions:
     max_balance_shift_m: float = 0.03
     coarse_probes: int = 96
     idle_motion: bool = True
+    # The source walk clip whips its arms: the hand peaks at 5.4 m/s in clip
+    # time (measured), five times a plausible arm swing. The arms are therefore
+    # rebuilt from the gait instead of copied from the clip.
+    arm_swing: bool = True
+    arm_swing_blend: float = 0.80        # how far to pull the clip arm toward rest
+    arm_swing_gain: float = 1.05         # rad of arm swing per metre of leg swing
+    arm_rest_blend: float = 1.0
     idle_rate_hz: float = 0.22
     lower_body_m: float = 0.02
     clip_phase_offset: float = 0.25
     max_foot_pitch: float = 0.55
+
+
+
+def _axis_angle(axis: np.ndarray, angle: float) -> np.ndarray:
+    """Rodrigues rotation about a unit axis."""
+    axis = np.asarray(axis, dtype=float)
+    norm = float(np.linalg.norm(axis))
+    if norm < 1e-12 or abs(angle) < 1e-12:
+        return np.eye(3)
+    x, y, z = axis / norm
+    c, s = np.cos(angle), np.sin(angle)
+    k = 1.0 - c
+    return np.array([[c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+                     [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+                     [z * x * k - y * s, z * y * k + x * s, c + z * z * k]])
+
+
+def _slerp_rot(a: np.ndarray, b: np.ndarray, t: float) -> np.ndarray:
+    """Rotate ``a`` toward ``b`` by ``t`` along the shortest arc."""
+    r = np.asarray(a).T @ np.asarray(b)
+    angle = np.arccos(np.clip((np.trace(r) - 1.0) * 0.5, -1.0, 1.0))
+    if angle < 1e-6:
+        return np.asarray(b, dtype=float)
+    axis = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]])
+    axis /= max(1e-9, float(np.linalg.norm(axis)))
+    return np.asarray(a, dtype=float) @ _axis_angle(axis, angle * t)
 
 
 class RollingHumanRig(HumanIKRig):
@@ -71,6 +104,56 @@ class RollingHumanRig(HumanIKRig):
         self._toe_rest_gltf = {side: rotation_of(asset.rest_globals[n[3]])
                                for side, n in self.bone.items()}
         self.upper = UpperBodyController(asset) if self.options.upper_body else None
+        self.arm_bones = {side: (asset.by_name[side.capitalize() + 'Arm'],
+                                 asset.by_name[side.capitalize() + 'ForeArm'])
+                          for side in ('left', 'right')}
+        # Local rest rotations (the rig stores *local* rotations per node).
+        self._arm_rest = {}
+        for pair in self.arm_bones.values():
+            for node in pair:
+                parent = asset.parents[node]
+                self._arm_rest[node] = (rotation_of(asset.rest_globals[parent]).T
+                                        @ rotation_of(asset.rest_globals[node]))
+
+    def _rebuild_arms(self, globals_, rotations, translation, scale, gait, body):
+        """Replace the clip's arm whip with a swing driven by the legs.
+
+        Measured before this change: the hand peaked at 6.9 m/s once per stride
+        (0.24 m in a single frame at 24 fps) because the source clip's arm swing
+        peaks at 5.4 m/s and is played 1.19x faster than it was authored. A real
+        walking arm peaks near 1.5-2 m/s. So the arm angle is now taken from the
+        *opposite* leg's own target, which is already smooth and gait-locked;
+        the clip keeps only its pose (blended toward rest), not its timing.
+        """
+        forward = np.asarray(body.root.forward, dtype=float)
+        forward = forward / max(1e-9, float(np.linalg.norm(forward)))
+        lateral = np.array([-forward[1], forward[0], 0.0])
+        root = np.asarray(body.root.position, dtype=float)
+        speed = float(np.linalg.norm(np.asarray(body.root.velocity, dtype=float)[:2]))
+        # Only the *swing* fades out when the actor stops. The blend toward the
+        # rest arm never fades: returning early here snapped the arm back to the
+        # clip pose in one frame (measured: wrist teleport of 0.28 m, 16 m/s).
+        scale_in = min(1.0, speed / 0.55)
+        for side in ('left', 'right'):
+            other = 'right' if side == 'left' else 'left'
+            up, fore = self.arm_bones[side]
+            w = self.options.arm_rest_blend
+            for node in (up, fore):
+                rotations[node] = _slerp_rot(rotation_of(rotations[node]),
+                                            self._arm_rest[node], w)
+            target = np.asarray(gait.roll[other].ankle, dtype=float)
+            offset = float(np.dot(target[:2] - root[:2], forward[:2]))
+            # Sign: the arm swings opposite its own leg, so use the other leg's
+            # offset directly. The constant is calibrated by measurement.
+            swing = -self.options.arm_swing_gain * offset * scale_in
+            swing = float(np.clip(swing, -0.55, 0.55))
+            flex = 0.16 + 0.55 * max(0.0, swing)
+            for node, angle in ((up, swing), (fore, flex)):
+                delta = _axis_angle(lateral, angle)
+                delta = BASIS.T @ delta @ BASIS
+                parent_r = rotation_of(globals_[self.asset.parents[node]])
+                rotations[node] = parent_r.T @ delta @ parent_r @ rotations[node]
+        return self.asset.globals(translation, rotations, scale)
 
     # -- foot orientation -------------------------------------------------
     def _foot_local_rotation(self, yaw: float, pitch: float, root_yaw: float,
@@ -266,6 +349,8 @@ class RollingHumanRig(HumanIKRig):
             ctx0 = FrameContext(model, translation, rotations, scale)
             self.upper.breathe(ctx0, globals_, time * self.options.idle_rate_hz, 1.0)
             globals_ = asset.globals(translation, rotations, scale)
+        if self.options.arm_swing and gait is not None:
+            globals_ = self._rebuild_arms(globals_, rotations, translation, scale, gait, body)
         leg_nodes = [node for side in ('left', 'right') for node in self.bone[side]]
         leg_rotations = {node: rotations[node].copy() for node in leg_nodes}
         if self.upper is not None and (look_at is not None or hand_targets or finger_curl):

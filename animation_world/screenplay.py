@@ -38,13 +38,15 @@ class Beat:
     thirds: float = 0.0
     transition: float = 0.9
     cross_axis: bool = False   # declared, intentional crossing of the action line
+    distance: float | None = None   # explicit lens distance in metres
     note: str = ''
 
     def to_spec(self) -> ShotSpec:
         return ShotSpec(self.name, size=self.size, angle=np.radians(self.angle_deg),
                         height=self.height, move=self.move, duration=self.duration,
                         target_height=self.target_height, thirds=self.thirds,
-                        transition=self.transition, subject=self.subject)
+                        transition=self.transition, subject=self.subject,
+                        distance=self.distance)
 
 
 @dataclass
