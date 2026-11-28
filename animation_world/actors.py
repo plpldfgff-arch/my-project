@@ -246,6 +246,19 @@ class Actor:
         point = base + direction * 3.0
         return (float(point[0]), float(point[1]), float(point[2]))
 
+    def local_time(self, time: float) -> float:
+        """زمن الممثل الخاص: قبل `start_time` لم يدخل الإطار بعد.
+
+        كان الحقل `start_time` موجودًا وغير مستخدم، فكان كل ممثل يبدأ المشي من
+        الإطار الأول ويظهر في لقطات لا تخصّه (رُصد: ثلاثة ممثلين متجاورين في
+        لقطة امرأة وحدها). الآن يُزاح زمن الهيكل فقط، وتبقى أحداث النظر واليد
+        بالزمن المطلق كما كُتبت في السيناريو.
+        """
+        return max(0.0, time - self.spec.start_time)
+
+    def evaluated(self, time: float) -> bool:
+        return time >= self.spec.start_time - 1e-9
+
     def hand_targets(self, time: float) -> dict:
         """Reach targets, faded in from the hand's own current position.
 
@@ -261,7 +274,7 @@ class Actor:
                    if event.start <= time <= event.end]
         if not active:
             return targets
-        joints = self.rig.evaluate(max(0.0, time)).joints
+        joints = self.rig.evaluate(self.local_time(time)).joints
         for event in self.spec.prop_events:
             if not (event.start <= time <= event.end):
                 continue
@@ -324,7 +337,8 @@ class Actor:
         look = self.look_target(time, origin=body.root.position, forward=body.root.forward)
         hands = self.hand_targets(time)
         curls = self.finger_curl(time)
-        human = self.rig.evaluate(time, look_at=look, hand_targets=hands, finger_curl=curls)
+        human = self.rig.evaluate(self.local_time(time), look_at=look, hand_targets=hands,
+                                  finger_curl=curls)
         joint = human.joints
         head = joint['Head']
         feet = (joint['LeftFoot'], joint['RightFoot'])

@@ -9,12 +9,17 @@ import numpy as np
 from PIL import Image,ImageDraw,ImageFont
 
 
-def run(path:Path,out=Path('/tmp/animation_world_tests')):
+def run(path:Path,out=Path('/tmp/animation_world_tests'),frames: int | None = None,
+        width_expected: int = 1280, height_expected: int = 720):
     out.mkdir(parents=True,exist_ok=True)
     cap=cv2.VideoCapture(str(path));assert cap.isOpened(),f'Cannot decode {path}'
     width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH));height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     fps=float(cap.get(cv2.CAP_PROP_FPS));reported=int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    assert (width,height)==(1280,720) and abs(fps-24)<1e-6 and reported==288
+    # المدة صارت معاملًا: التحقق كان يفرض ٢٨٨ إطارًا (١٢ ثانية) فيفشل أي فيلم أطول.
+    assert (width,height)==(width_expected,height_expected), (width, height)
+    assert abs(fps-24)<1e-6, fps
+    if frames is not None:
+        assert reported==frames, (reported, frames)
     wanted=[.75,1.75,3.5,5.75,8.5,11.]
     indexes={round(t*fps):t for t in wanted};images={};diffs=[];prev=None;i=0
     while True:

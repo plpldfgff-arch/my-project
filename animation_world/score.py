@@ -6,15 +6,26 @@ import numpy as np
 
 
 def make_score(path:Path,duration=12.0,sample_rate=48000):
+    """موسيقى بأي مدة: كانت الأوتار أربعة ثابتة تنتهي عند ١٢.٦ ثانية، فكان
+    أي فيلم أطول يمرّ في صمت. الآن الدورة تتكرّر بتقدّم هارموني وبطبقة ريح
+    ونقرات متفرقة، فالمدة معامل لا سقف."""
     n=round(duration*sample_rate);t=np.arange(n,dtype=np.float64)/sample_rate
     stereo=np.zeros((n,2),dtype=np.float64)
     # Soft overlapping chord beds, generated as fundamental + weak overtones.
-    chords=[(0,[130.81,164.81,196.00,246.94]),
-            (2.8,[174.61,220.00,261.63,329.63]),
-            (5.8,[110.00,164.81,196.00,261.63]),
-            (8.8,[98.00,146.83,196.00,246.94])]
+    cycle=[[130.81,164.81,196.00,246.94],
+           [174.61,220.00,261.63,329.63],
+           [110.00,164.81,196.00,261.63],
+           [98.00,146.83,196.00,246.94]]
+    step=3.0 if duration<30 else 5.4
+    chords=[]
+    time=0.0
+    index=0
+    while time<duration:
+        chords.append((time,cycle[index%len(cycle)]))
+        index+=1
+        time+=step
     for start,freqs in chords:
-        local=t-start;length=3.8
+        local=t-start;length=step*1.35
         envelope=np.clip(local/.8,0,1)*np.clip((length-local)/1.0,0,1)
         envelope=np.sin(envelope*np.pi/2)**2
         for k,f in enumerate(freqs):

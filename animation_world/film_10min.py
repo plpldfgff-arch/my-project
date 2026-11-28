@@ -21,7 +21,7 @@ TARGET_SECONDS = 600.0
 CAST = [
     ('hero', 'صاحب الحجر'),
     ('keeper', 'عامل الحديقة'),
-    ('reader', 'المرأة ذات الكتاب'),
+    ('reader', 'الشاب المنتظر'),
     ('runner', 'العدّاء'),
 ]
 
@@ -83,16 +83,24 @@ def _seq(name: str, act: int, rows: list[tuple]) -> Sequence:
 
 
 def plan(total: float = TARGET_SECONDS) -> None:
+    plan_sequences(SEQUENCES, total)
+
+
+def plan_sequences(sequences, total: float) -> None:
     """يوزّع ميزانية الزمن على التسلسلات، ويحافظ على الأوزان النسبية.
 
     الأزمنة المكتوبة في الجدول أوزان لا أرقام نهائية: اللقطة المكتوبة ٣.٥ ث
     تبقى أقصر من المكتوبة ٤.٥ ث بعد التوزيع، لكن المجموع يصبح ميزانية الفيلم
     بالضبط. هذا يجعل تعديل لقطة واحدة لا يفسد مجموع الفصل.
     """
-    weight = sum(seq.seconds for seq in SEQUENCES) or 1.0
-    scale = total / weight
+    fixed = sum(seq.seconds for seq in sequences if seq.act == 1)
+    weight = sum(seq.seconds for seq in sequences if seq.act != 1) or 1.0
+    scale = (total - fixed) / weight
     time = 0.0
-    for seq in SEQUENCES:
+    for seq in sequences:
+        if seq.act == 1:
+            time += seq.seconds
+            continue
         for shot in seq.shots:
             shot.duration = round(shot.duration * scale, 3)
             if not SHOT_RANGE[0] <= shot.duration <= SHOT_RANGE[1]:
@@ -102,11 +110,28 @@ def plan(total: float = TARGET_SECONDS) -> None:
     # الفارق من التقريب يُسقط على آخر لقطة.
     drift = round(total - time, 3)
     if abs(drift) >= 1e-9:
-        SEQUENCES[-1].shots[-1].duration = round(
-            SEQUENCES[-1].shots[-1].duration + drift, 3)
+        sequences[-1].shots[-1].duration = round(
+            sequences[-1].shots[-1].duration + drift, 3)
 
 
-SEQUENCES = [
+def _act_one_sequences():
+    """لقطات الفصل الأول من `film_act1`: النسخة التي تُرندر فعلًا.
+
+    كان للجدول صفوف تخطيط وللفصل ملف تصوير، فأصبحا مصدرين. الآن الجدول يقرأ
+    اللقطات المصوّرة، وتبقى أزمنتها كما هي (لا تُعاد إلى ميزانية ٦٠٠ ث).
+    """
+    from .film_act1 import ACT_ONE, MOVE_AR
+    out = []
+    for name, cuts in ACT_ONE:
+        rows = []
+        for cut in cuts:
+            camera = f'{cut.size}/{cut.angle:g}°/{cut.height:g}/{MOVE_AR[cut.move]}'
+            rows.append(Shot(cut.duration, cut.subject, cut.note, camera, None))
+        out.append(Sequence(name, 1, rows))
+    return out
+
+
+SEQUENCES_OLD = [
     # ------------------------------------------------ الفصل الأول: الفجر
     _seq('الرصيف الفارغ', 1, [
         (4.0, 'hero', 'الحجر على الحاجز وحده، الممر فارغ، طائر يمرّ بعيدًا', 'واسعة/١٦°/زحف'),
@@ -253,6 +278,12 @@ SEQUENCES = [
         (4.5, 'hero', 'الممر فارغ إلا منهما، الفيلم يهدأ', 'واسعة/١٦°/ثابتة'),
     ]),
 ]
+
+
+
+
+#: الفصل الأول من ملف التصوير (٣٧ لقطة، ١٧٧.٨ ث)، والفصلان ٢ و٣ من التخطيط.
+SEQUENCES = _act_one_sequences() + [seq for seq in SEQUENCES_OLD if seq.act != 1]
 
 
 plan()
