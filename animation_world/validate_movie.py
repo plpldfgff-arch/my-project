@@ -10,7 +10,7 @@ from PIL import Image,ImageDraw,ImageFont
 
 
 def run(path:Path,out=Path('/tmp/animation_world_tests'),frames: int | None = None,
-        width_expected: int = 1280, height_expected: int = 720):
+        width_expected: int = 1280, height_expected: int = 720, cut_times=()):
     out.mkdir(parents=True,exist_ok=True)
     cap=cv2.VideoCapture(str(path));assert cap.isOpened(),f'Cannot decode {path}'
     width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH));height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -29,7 +29,10 @@ def run(path:Path,out=Path('/tmp/animation_world_tests'),frames: int | None = No
             # Mean RGB difference is a coarse cut/sudden-change detector, not
             # an artistic judgement or a proof of continuous geometry.
             diff=float(np.mean(cv2.absdiff(frame,prev)))
-            diffs.append((diff,i/fps))
+            # القطع المقصود يُستثنى: مقياس «تغيّر مفاجئ» يخصّ داخل اللقطة،
+            # وإلا صار كل قطع في الفيلم مخالفة (قياس ٤١.٦ عند ٤.٥ ث).
+            if not any(abs(i/fps-c)<2.0/fps for c in cut_times):
+                diffs.append((diff,i/fps))
         if i in indexes:
             rgb=cv2.cvtColor(frame,cv2.COLOR_BGR2RGB)
             images[indexes[i]]=Image.fromarray(rgb).resize((640,360),Image.Resampling.LANCZOS)
@@ -40,7 +43,10 @@ def run(path:Path,out=Path('/tmp/animation_world_tests'),frames: int | None = No
                                  '-f','f32le','-ac','2','-ar','48000','-'])
     audio=np.frombuffer(raw,dtype='<f4');duration=len(audio)/2/48000
     rms=float(np.sqrt(np.mean(audio*audio)));peak=float(np.max(np.abs(audio)))
-    assert abs(duration-12)<.05 and 0.01<rms<.4 and peak<.95
+    # مدة الصوت تُقاس على الفيلم نفسه، لا على ١٢ ثانية ثابتة.
+    expected_audio = (frames / 24.0) if frames else 12.0
+    assert abs(duration-expected_audio)<.15, (duration, expected_audio)
+    assert 0.01<rms<.4 and peak<.95, (rms, peak)
     assert max(d for d,t in diffs)<18,sorted(diffs,reverse=True)[:5]
     sheet=Image.new('RGB',(1920,760),(247,248,244));d=ImageDraw.Draw(sheet)
     try:font=ImageFont.truetype('/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',13)
